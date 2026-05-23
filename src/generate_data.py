@@ -71,6 +71,11 @@ def generate_transactions(num_transactions: int, num_users: int) -> list[dict]:
         user_id = 0 if random.random() < 0.01 else random.randint(1, num_users)
         amount = round(random.uniform(1.0, 500.0), 2)
         txn_date = _random_date(date(2024, 1, 1), date(2025, 5, 1))
+
+        # Occasionally point a transaction at a date 100 days in the future
+        if random.random() < 0.01:
+            txn_date = date.today() + timedelta(days=100)
+
         rows.append(
             {
                 "transaction_id": txn_id,

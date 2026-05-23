@@ -108,19 +108,36 @@ got multiple threads chewing on partitions of your data at once.
 
 ## Try it out
 
-Let's confirm the lazy evaluation idea with your own eyes.
+Let's confirm the lazy evaluation idea with your own eyes. Try each step
+yourself first — expand the solution only when stuck.
 
-1. Open `src/batch_job.py` and add this line right after `txns_df = read_transactions(...)` in `main()`:
+1. Open `src/batch_job.py` and add this snippet right after
+   `txns_df = read_transactions(...)` in `main()`, then run the script.
+   You should see "Built the filter DataFrame" appear almost instantly —
+   Spark hasn't actually scanned the CSV yet.
 
    ```python
    filtered = txns_df.filter(F.col("amount") > 1_000_000)
    print("Built the filter DataFrame")
    ```
 
-2. Run the script. You'll see "Built the filter DataFrame" appear almost
-   instantly — Spark hasn't actually scanned the CSV yet.
+   ```bash
+   .venv/bin/python src/batch_job.py
+   ```
 
-3. Now add a `.count()`:
+   <details>
+   <summary><b>Solution</b></summary>
+
+   Expected: the `print` fires within milliseconds of startup, well
+   before any "Wrote results to ..." message. That's because
+   `.filter(...)` only *records* a transformation onto the DataFrame's
+   logical plan — no rows are scanned. Spark's chatty startup logs
+   make this less obvious; look for your `print` line near the top of
+   the output.
+   </details>
+
+2. Now add a `.count()` and run it again. There should be a real pause
+   while Spark actually reads the CSV to compute the count.
 
    ```python
    filtered = txns_df.filter(F.col("amount") > 1_000_000)
@@ -128,11 +145,59 @@ Let's confirm the lazy evaluation idea with your own eyes.
    print(f"Count: {filtered.count()}")
    ```
 
-4. Run it again. Now there's a real pause as Spark actually reads the CSV
-   to compute the count.
+   <details>
+   <summary><b>Solution</b></summary>
 
-5. **Bonus:** Add `.explain()` before the `.count()` and read the physical
-   plan Spark printed. Can you spot where the filter is being applied?
+   Expected output:
+
+   ```
+   Built the filter DataFrame
+   Count: 0
+   ```
+
+   The count is `0` because `generate_data.py` caps amounts at $500
+   (`random.uniform(1.0, 500.0)`), so no row matches `> 1_000_000`.
+   The interesting part isn't the number — it's the pause between the
+   two prints. That pause is Spark scanning every row of
+   `transactions.csv` to evaluate the filter. The `.count()` is the
+   *action* that forced execution; `.filter()` alone never would have.
+   </details>
+
+3. **Bonus:** Add `.explain()` before the `.count()` and read the
+   physical plan Spark printed. Can you spot where the filter is being
+   applied?
+
+   ```python
+   filtered = txns_df.filter(F.col("amount") > 1_000_000)
+   filtered.explain()
+   print(f"Count: {filtered.count()}")
+   ```
+
+   <details>
+   <summary><b>Solution</b></summary>
+
+   You'll see something like:
+
+   ```
+   == Physical Plan ==
+   *(1) Filter (isnotnull(amount#6) AND (amount#6 > 1000000.0))
+   +- FileScan csv [...] PushedFilters: [IsNotNull(amount), GreaterThan(amount,1000000.0)], ...
+   ```
+
+   The filter appears **twice**:
+
+   - **`PushedFilters: [...]`** inside the `FileScan` — Spark asked
+     the CSV reader to skip non-matching rows at read time. For CSV
+     this saves little (the reader still has to parse each row), but
+     on Parquet this lets the engine skip whole row groups using
+     column statistics. This is **predicate pushdown**.
+   - **`Filter (...)` above the scan** — a safety net that always
+     runs in case the source can't honour the pushed filter.
+
+   The `*(1)` prefix means whole-stage code generation: Spark
+   compiled this filter into JVM bytecode at runtime instead of
+   interpreting it row-by-row.
+   </details>
 
 Remove your changes before moving on — we'll go file-by-file from
 Chapter 2 onward.

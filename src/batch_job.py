@@ -80,7 +80,10 @@ def clean_users(users_df: DataFrame) -> DataFrame:
 
 def clean_transactions(txns_df: DataFrame) -> DataFrame:
     """Drop rows without an amount or with non-positive amount."""
-    return txns_df.filter(F.col("amount").isNotNull() & (F.col("amount") > 0))
+    return (
+        txns_df.filter(F.col("amount").isNotNull() & (F.col("amount") > 0))
+        .filter(F.col("transaction_date") <= F.current_date())
+    )
 
 
 def transform_data(users_df: DataFrame, transactions_df: DataFrame) -> DataFrame:
@@ -127,6 +130,10 @@ def main() -> None:
     try:
         users_df = read_users(spark, INPUT_DIR / "users.csv")
         txns_df = read_transactions(spark, INPUT_DIR / "transactions.csv")
+
+        print("Raw txns:        ", txns_df.count())
+        print("Future-dated:    ", txns_df.filter(F.col("transaction_date") > F.current_date()).count())
+        print("After cleaning:  ", clean_transactions(txns_df).count())
 
         result = transform_data(users_df, txns_df)
         write_output(result, OUTPUT_DIR)
